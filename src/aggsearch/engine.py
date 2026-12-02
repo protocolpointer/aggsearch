@@ -103,6 +103,7 @@ def search(
     raw_results: list[SearchResult] = []
     errors: list[SourceError] = list(skipped)
     used: list[str] = []
+    empty: list[str] = []
     cache_hits = 0
     debug_info: dict[str, dict] = {}
 
@@ -152,7 +153,16 @@ def search(
                 cache_hits += 1 if hit else 0
                 got = results or []
                 raw_results.extend(got)
-                debug_info[src] = {"ok": True, "count": len(got), "cached": hit, "ms": elapsed}
+                if not got:
+                    # 源返回 200 但解析不到结果，多半是被限流或改版，需要暴露出来而不是静默
+                    empty.append(src)
+                debug_info[src] = {
+                    "ok": True,
+                    "count": len(got),
+                    "empty": not got,
+                    "cached": hit,
+                    "ms": elapsed,
+                }
 
     cache.close()
 
@@ -192,6 +202,7 @@ def search(
         "raw_count": len(raw_results),
         "sources_used": used,
         "sources_failed": [e.to_dict() for e in errors],
+        "empty_sources": empty,
         "cache_hits": cache_hits,
         "cached": bool(providers) and cache_hits == len(providers),
         "elapsed_ms": elapsed_ms,

@@ -8,15 +8,83 @@ import re
 import lxml.html
 import trafilatura
 
+import httpx
+
 from .cache import Cache
 from .config import Config, load_config
-from .http import fetch
+from .http import fetch, get_client
 from .normalize import canonical_url, check_fetchable
 from .types import FetchError, Page
+from urllib.parse import urlsplit
 
 _WS = re.compile(r"[ \t\u3000]+")
 _BLANK_LINES = re.compile(r"\n{3,}")
 _BAD_BYLINE = ("昵称", "邮箱", "引用地址", "版权所有", "登录", "注册")
+
+# "先设 cookie 再跳转" 的轻量反爬（php.cn 这类），浏览器行为一致，可以正常处理
+_COOKIE_CHALLENGE = re.compile(
+    r"document\.cookie\s*=\s*['\"]([^'\"=;]+)=([^;'\"]+)", re.I
+)
+# 需要真正执行 JS 才能出正文的站点（SPA / 混淆反爬），不尝试逆向
+_JS_REQUIRED_MARKERS = (
+    "需要允许该网站执行 javascript",
+    "enable javascript",
+    "please enable javascript",
+    "请开启 javascript",
+    "javascript is required",
+)
+_JS_PAGE_MIN_BYTES = 20_000
+_JS_PAGE_MAX_TEXT = 100
+
+
+def _apply_cookie_challenge(html: str, url: str) -> bool:
+    """页面要求先写 cookie 再访问时，写入 cookie 并返回 True。"""
+    matches = _COOKIE_CHALLENGE.findall(html)
+    if not matches:
+        return False
+    host = (urlsplit(url).hostname or "").lower()
+    if not host:
+        return False
+    client = get_client()
+    changed = False
+    for name, value in matches:
+        try:
+            client.cookies.set(name.strip(), value.strip(), domain=host, path="/")
+            changed = True
+        except Exception:  # noqa: BLE001 - 单个 cookie 失败不影响其他
+            continue
+    return changed
+
+
+def _looks_js_rendered(html: str, extracted: str) -> bool:
+    """判断页面正文是否只能靠执行 JS 获得。"""
+    head = html[:20_000].lower()
+    if any(marker in head for marker in _JS_REQUIRED_MARKERS):
+        return True
+    if len(html) > _JS_PAGE_MIN_BYTES and len(extracted) < _JS_PAGE_MAX_TEXT:
+        return True
+    # 纯脚本页：去掉 script 后几乎没有可见文本（混淆反爬常是这种形态）
+    if len(extracted) < _JS_PAGE_MAX_TEXT and "<script" in head and len(html) < 50_000:
+        stripped = re.sub(r"<script.*?</script>", " ", html, flags=re.I | re.S)
+        visible = " ".join(re.sub(r"<[^>]+>", " ", stripped).split())
+        if len(visible) < 80:
+            return True
+    return False
+
+
+def _fetch_html(url: str, cfg: Config):
+    """抓取页面，把底层网络异常统一转成 FetchError。"""
+    try:
+        return fetch(
+            url,
+            timeout=12.0,
+            max_bytes=cfg.max_page_bytes,
+            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+        )
+    except httpx.TimeoutException as exc:
+        raise FetchError("抓取超时（12s），目标站点可能限流或响应过慢") from exc
+    except httpx.HTTPError as exc:
+        raise FetchError(f"网络错误：{type(exc).__name__}") from exc
 
 
 def _clean_byline(value: str | None) -> str | None:
@@ -107,18 +175,21 @@ def read_url(
             )
             return page
 
-        res = fetch(
-            url,
-            timeout=12.0,
-            max_bytes=cfg.max_page_bytes,
-            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
-        )
+        res = _fetch_html(url, cfg)
         if res.status >= 400:
             raise FetchError(f"HTTP {res.status}")
-        if not res.text.strip():
-            raise FetchError("页面内容为空")
 
         html = res.text
+        # 轻量反爬：页面只返回一段"写 cookie 后重新访问"的脚本，照做再取一次
+        if len(html) < 4000 and _apply_cookie_challenge(html, url):
+            res = _fetch_html(url, cfg)
+            if res.status >= 400:
+                raise FetchError(f"HTTP {res.status}（处理 cookie 挑战后）")
+            html = res.text
+
+        if not html.strip():
+            raise FetchError("页面内容为空")
+
         text = ""
         title = ""
         byline = None
@@ -156,6 +227,10 @@ def read_url(
                         title = node.text.strip()
 
         text = _clean(text)
+        if len(text) < cfg.extract_min_chars and _looks_js_rendered(html, text):
+            raise FetchError(
+                "目标站点需要执行 JavaScript 才能渲染正文（反爬或单页应用），aggsearch 不支持 JS 渲染"
+            )
         if not text:
             raise FetchError("无法从页面提取正文")
 

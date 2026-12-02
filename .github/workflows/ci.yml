@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: pytest (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run offline tests
+        # 全部用例都不依赖网络：解析器用 tests/fixtures 下的 SERP 快照，
+        # SearXNG 用本地假服务，CLI 用 monkeypatch。
+        run: python -m pytest -v
+
+      - name: Validate deploy artifacts
+        run: python -m pytest tests/test_deploy.py -v

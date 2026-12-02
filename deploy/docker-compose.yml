@@ -1,0 +1,37 @@
+# SearXNG 部署（服务器侧）
+#
+# 用法：
+#   docker compose up -d
+#   curl 'http://127.0.0.1:8080/search?q=test&format=json'
+#
+# 注意：默认只绑定 127.0.0.1，不对公网暴露。
+# 若模型服务在另一台机器上，把 ports 改成 "0.0.0.0:8080:8080" 并用防火墙限制来源 IP。
+
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://127.0.0.1:8080/
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

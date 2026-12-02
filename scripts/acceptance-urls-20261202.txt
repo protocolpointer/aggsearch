@@ -1,0 +1,22 @@
+# 2026-12-02 首次 A6 验收使用的 20 个 URL（当时结果 15/20，75%）
+# 固定下来用于前后对比，保证改动前后测的是同一批页面。
+https://www.runoob.com/python3/python-asyncio.html
+https://liaoxuefeng.com/books/python/async-io/asyncio/
+https://docs.python.org/zh-cn/3/library/asyncio.html
+https://blog.csdn.net/qq_44623314/article/details/146967244
+https://zhuanlan.zhihu.com/p/59671241
+https://realpython.com.cn/async-io-python/
+https://blog.csdn.net/cainiao_python/article/details/111465619
+https://www.php.cn/faq/1805727.html
+https://blog.csdn.net/qq_73117567/article/details/157401433
+https://www.51zxw.net/List.aspx?cid=1054
+https://www.toutiao.com/article/7626216783321612836/
+https://blog.csdn.net/Javachichi/article/details/149578208
+https://cloud.tencent.com/developer/article/2451478
+https://blog.csdn.net/qq_22038327/article/details/166371279
+https://www.toutiao.com/article/7694940373348565567/
+https://post.smzdm.com/p/a036q3p0/
+https://blog.csdn.net/LiteProceed/article/details/155409045
+https://blog.csdn.net/suprezheng/article/details/131969613
+https://blog.csdn.net/Dontla/article/details/151330794
+https://blog.csdn.net/gitblog_00941/article/details/147006354

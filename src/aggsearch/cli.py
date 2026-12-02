@@ -37,6 +37,11 @@ def _print_response(response, *, as_json: bool) -> None:
     if meta["sources_failed"]:
         detail = "; ".join(f'{e["source"]}({e["error"]})' for e in meta["sources_failed"])
         print(f"失败：{detail}")
+    if meta.get("empty_sources"):
+        print(
+            f'疑似异常：{", ".join(meta["empty_sources"])} 返回 0 条结果'
+            "（可能被限流或页面结构变化）"
+        )
     print()
 
     if not response.results:
