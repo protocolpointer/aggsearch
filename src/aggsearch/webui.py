@@ -33,6 +33,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         sys.stderr.write("[webui] %s - %s\n" % (self.address_string(), fmt % args))
 
+    def handle_one_request(self) -> None:
+        """浏览器提前断开连接时不要打异常栈（keep-alive 下很常见）。"""
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            self.close_connection = True
+
     def _send(self, status: int, body: bytes | str, content_type: str) -> None:
         payload = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(status)
