@@ -34,6 +34,22 @@ python -m aggsearch read "https://docs.python.org/3/library/asyncio.html" --max-
 python -m aggsearch sources
 ```
 
+### 本地测试台
+
+```bash
+python -m aggsearch.webui --port 8765
+```
+
+浏览器打开 <http://127.0.0.1:8765/>，可以：
+
+- 勾选参与聚合的源、设置时效和返回条数；
+- 查看每条结果的来源、RRF 分数、摘要；
+- 点「读正文」在右侧直接看抓取与提取效果；
+- 顶部显示耗时、缓存命中、失败源与返回 0 条的源；
+- 「复制模型输入」拿到 `format_for_llm` 的完整引用块。
+
+只监听 `127.0.0.1`，不对外暴露；`read` 接口同样走 SSRF 校验。
+
 ### Python API
 
 ```python
@@ -91,7 +107,7 @@ read_url(url)
 | A6 | 20 个页面抓取成功率 ≥ 80% | **75%（15/20）**；排除必须执行 JS 的页面后为 **88%（15/17）** | ⚠️ 见下 |
 | A7 | SSRF 拒绝内网/元数据地址 | `127.0.0.1`、`169.254.169.254` 均被拒，退出码 4 | ✅ |
 | A8 | `--json` 可被 `json.loads` 解析 | 自动化测试覆盖 search / read 两个命令 | ✅ |
-| A9 | 断网环境下单测全绿 | **79 个用例**，约 3.5s | ✅ |
+| A9 | 断网环境下单测全绿 | **85 个用例**，约 5s | ✅ |
 
 ### A6 未达标的明细
 
@@ -126,7 +142,8 @@ read_url(url)
 | 两级缓存 | 查询 1 小时 / 页面 7 天，SQLite |
 | SSRF 防护 | DNS 解析后校验所有地址，拒绝私有段 |
 | 部署产物 | docker-compose + SearXNG 配置 + 部署文档（静态校验，未实机验证） |
-| 离线测试 | 79 个用例，解析器用真实 SERP 快照作 fixture |
+| 本地测试台 | `python -m aggsearch.webui`，网页里试搜索与正文提取 |
+| 离线测试 | 85 个用例，解析器用真实 SERP 快照作 fixture |
 
 ## 已知限制
 
@@ -140,7 +157,7 @@ read_url(url)
 ## 测试与 CI
 
 ```bash
-.venv\Scripts\python -m pytest          # 79 个离线用例
+.venv\Scripts\python -m pytest          # 85 个离线用例
 python scripts/acceptance.py            # 网络验收（A2 / A6），不进 CI
 ```
 
