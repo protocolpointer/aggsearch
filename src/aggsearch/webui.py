@@ -22,6 +22,8 @@ from .types import AllSourcesFailedError, FetchError, SearchError
 
 DEFAULT_PORT = 8765
 MAX_RESULTS_CAP = 20
+# 页面上同时进行的搜索上限：防止多开标签把请求放大成 N 倍，加速被上游封禁
+_search_slots = threading.BoundedSemaphore(3)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -94,6 +96,9 @@ class Handler(BaseHTTPRequestHandler):
         expand = query.get("expand", ["0"])[0] in ("1", "true")
         use_rerank = query.get("rerank", ["0"])[0] in ("1", "true")
 
+        if not _search_slots.acquire(timeout=0.5):
+            return self._json(429, {"ok": False, "error": "并发搜索过多，请稍后重试"})
+
         try:
             response = search(
                 text,
@@ -117,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"ok": False, "error": str(exc)})
         except Exception as exc:  # noqa: BLE001 - 兜底，避免页面挂掉
             return self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            _search_slots.release()
 
         payload = response.to_dict()
         payload["ok"] = True

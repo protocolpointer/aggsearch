@@ -29,6 +29,10 @@ class Config:
     max_per_source_ratio: float = 0.7
     # 默认开启重排：实测对"中文疑问式查询"能明显纠正泛化结果
     rerank_default: bool = True
+    # 单个源失败后的冷却时间（秒）：期间直接跳过，不再等超时
+    negative_ttl: int = 60
+    # 单次 search 的总时限（秒），覆盖所有源 + 中转解包
+    search_deadline: float = 12.0
     max_chars: int = 8000
     max_page_bytes: int = 5_000_000
     cache_path: Path = field(default_factory=default_cache_dir)
@@ -95,6 +99,10 @@ def _apply(cfg: Config, data: dict) -> None:
         cfg.max_per_source_ratio = float(search["max_per_source_ratio"])
     if "rerank" in search:
         cfg.rerank_default = bool(search["rerank"])
+    if "negative_ttl" in search:
+        cfg.negative_ttl = int(search["negative_ttl"])
+    if "deadline" in search:
+        cfg.search_deadline = float(search["deadline"])
     if "per_host_rps" in search:
         cfg.per_host_rps = float(search["per_host_rps"])
 

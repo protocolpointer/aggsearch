@@ -12,6 +12,8 @@ from ..types import ProviderBlocked, SearchResult
 
 REGISTRY: dict[str, type["Provider"]] = {}
 _STATE: dict[str, dict[str, float]] = {}
+# 失败负缓存：源刚失败过就先别再打它，避免每次都等满超时
+_NEG: dict[str, tuple[float, str]] = {}
 
 FAIL_THRESHOLD = 3
 COOLDOWN_SECONDS = 300.0
@@ -131,6 +133,29 @@ def health() -> dict[str, dict]:
 
 def reset_health() -> None:
     _STATE.clear()
+    _NEG.clear()
+
+
+def negative_skip(name: str, ttl: float) -> str | None:
+    """该源是否在负缓存期内；返回原因或 None。"""
+    entry = _NEG.get(name)
+    if entry is None:
+        return None
+    expires, reason = entry
+    if expires <= time.time():
+        _NEG.pop(name, None)
+        return None
+    return reason
+
+
+def negative_record(name: str, reason: str, ttl: float) -> None:
+    if ttl <= 0:
+        return
+    _NEG[name] = (time.time() + ttl, reason)
+
+
+def negative_clear(name: str) -> None:
+    _NEG.pop(name, None)
 
 
 def export_state() -> dict[str, dict[str, float]]:

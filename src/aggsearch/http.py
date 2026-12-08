@@ -141,6 +141,13 @@ def decode_body(raw: bytes, content_type: str | None) -> str:
 
 
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+# 只重试连接类错误；读超时不重试，否则延迟直接翻倍
+_RETRYABLE = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.ReadError,
+    httpx.RemoteProtocolError,
+)
 
 
 def acquire_slot(url: str, timeout: float = 10.0) -> bool:
@@ -173,6 +180,7 @@ def fetch(
     rate_limit: bool = True,
     max_redirects: int = 5,
     validate_redirects: bool = True,
+    retries: int = 1,
 ) -> FetchResult:
     """GET 一个 URL，返回解码后的文本。
 
@@ -187,37 +195,59 @@ def fetch(
         if rate_limit:
             acquire_slot(current, timeout=timeout)
 
-        with client.stream(
-            "GET",
-            current,
-            params=current_params,
-            headers=headers,
-            timeout=timeout,
-            follow_redirects=False,
-        ) as resp:
-            status = resp.status_code
-            location = resp.headers.get("location")
+        outcome = None
+        last_error: Exception | None = None
 
-            if status in REDIRECT_STATUSES and location:
-                target = urljoin(str(resp.url), location)
-                if validate_redirects:
-                    ok, reason = check_fetchable(target)
-                    if not ok:
-                        raise FetchError(
-                            f"重定向到不允许的地址：{reason}（目标 {target}）"
-                        )
-                current = target
-                current_params = None  # 参数只对原始 URL 有意义
-                continue
+        for attempt in range(retries + 1):
+            try:
+                with client.stream(
+                    "GET",
+                    current,
+                    params=current_params,
+                    headers=headers,
+                    timeout=timeout,
+                    follow_redirects=False,
+                ) as resp:
+                    status = resp.status_code
+                    location = resp.headers.get("location")
 
-            chunks, truncated = _read_body(resp, max_bytes)
-            content_type = resp.headers.get("content-type")
-            return FetchResult(
-                url=str(resp.url),
-                status=status,
-                text=decode_body(b"".join(chunks), content_type),
-                bytes_len=sum(len(chunk) for chunk in chunks),
-                truncated=truncated,
-            )
+                    if status in REDIRECT_STATUSES and location:
+                        outcome = ("redirect", urljoin(str(resp.url), location))
+                        break
+
+                    chunks, truncated = _read_body(resp, max_bytes)
+                    content_type = resp.headers.get("content-type")
+                    outcome = (
+                        "done",
+                        FetchResult(
+                            url=str(resp.url),
+                            status=status,
+                            text=decode_body(b"".join(chunks), content_type),
+                            bytes_len=sum(len(chunk) for chunk in chunks),
+                            truncated=truncated,
+                        ),
+                    )
+                    break
+            except _RETRYABLE as exc:
+                last_error = exc
+                if attempt >= retries:
+                    raise FetchError(f"网络错误：{type(exc).__name__}") from exc
+                time.sleep(0.3 * (attempt + 1))
+
+        if outcome is None:
+            name = type(last_error).__name__ if last_error else "UnknownError"
+            raise FetchError(f"网络错误：{name}")
+
+        kind, payload = outcome
+        if kind == "redirect":
+            if validate_redirects:
+                ok, reason = check_fetchable(payload)
+                if not ok:
+                    raise FetchError(f"重定向到不允许的地址：{reason}（目标 {payload}）")
+            current = payload
+            current_params = None  # 参数只对原始 URL 有意义
+            continue
+
+        return payload
 
     raise FetchError(f"重定向次数超过 {max_redirects} 次")
