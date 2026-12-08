@@ -91,6 +91,8 @@ class Handler(BaseHTTPRequestHandler):
         limit = max(1, min(limit, MAX_RESULTS_CAP))
 
         no_cache = query.get("no_cache", ["0"])[0] in ("1", "true")
+        expand = query.get("expand", ["0"])[0] in ("1", "true")
+        use_rerank = query.get("rerank", ["0"])[0] in ("1", "true")
 
         try:
             response = search(
@@ -99,6 +101,8 @@ class Handler(BaseHTTPRequestHandler):
                 sources=sources,
                 recency=recency,
                 no_cache=no_cache,
+                expand=expand,
+                rerank=use_rerank,
             )
         except AllSourcesFailedError as exc:
             return self._json(
@@ -254,6 +258,8 @@ HTML_PAGE = """<!DOCTYPE html>
       <option value="year">一年内</option>
     </select>
     <input id="n" type="number" value="8" min="1" max="20" title="返回条数">
+    <label class="chip"><input type="checkbox" id="expand"> 多查询</label>
+    <label class="chip"><input type="checkbox" id="rerank" checked> 重排</label>
     <button id="go">搜索</button>
   </div>
 
@@ -316,6 +322,8 @@ function renderMeta(meta, query) {
     `耗时 <b>${meta.elapsed_ms}ms</b>`,
     `来源 <b>${(meta.sources_used || []).join(", ") || "-"}</b>`,
   ];
+  if ((meta.queries || []).length > 1) parts.push(`派生查询 ${meta.queries.length - 1} 条`);
+  if (meta.rerank) parts.push("已重排");
   if (meta.cache_hits) parts.push(`缓存命中 ${meta.cache_hits}`);
   if (failed) parts.push(`<span class="bad">失败：${failed}</span>`);
   if (empty) parts.push(`<span class="bad">${esc(empty)} 返回 0 条</span>`);
@@ -350,6 +358,8 @@ async function doSearch() {
   const q = $("#q").value.trim();
   if (!q) { $("#q").focus(); return; }
   const params = new URLSearchParams({ q, n: $("#n").value, recency: $("#recency").value });
+  if ($("#expand").checked) params.set("expand", "1");
+  params.set("rerank", $("#rerank").checked ? "1" : "0");
   const srcs = selectedSources();
   if (srcs.length) params.set("sources", srcs.join(","));
 

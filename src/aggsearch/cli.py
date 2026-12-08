@@ -72,6 +72,8 @@ def _cmd_search(args) -> int:
             recency=args.recency,
             lang=args.lang,
             no_cache=args.no_cache,
+            expand=args.expand,
+            rerank=args.rerank,
             config=cfg,
         )
     except AllSourcesFailedError as exc:
@@ -165,6 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lang", default="zh-CN", help="语言偏好")
     p.add_argument("--json", action="store_true", help="输出 JSON")
     p.add_argument("--no-cache", action="store_true", help="跳过缓存")
+    p.add_argument("--expand", action="store_true", help="派生关键词变体，多查询并行检索")
+    p.add_argument(
+        "--rerank",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="按查询词覆盖率重排（默认跟随配置，当前默认开启）",
+    )
     p.add_argument("--format-for-llm", action="store_true", help="输出给大模型的结果块")
     p.add_argument("--debug", action="store_true", help="输出每源调试信息")
     p.set_defaults(func=_cmd_search)

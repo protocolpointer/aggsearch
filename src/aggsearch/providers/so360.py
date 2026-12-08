@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import re
+
 from ..http import fetch
 from ..types import SearchResult
 from .base import Provider, ensure_not_blocked, first, parse_html, register, text_of
 
 ENDPOINT = "https://www.so.com/s"
 MAX_SNIPPET = 260
+
+# 摘要尾部常见的站点名与互动按钮文字
+_SITE_TAIL = re.compile(r"\s*[A-Za-z0-9.\-]+\.(?:com|cn|net|org|io|co|edu)\s*$")
+_BUTTON_TAIL = re.compile(r"(反馈|举报|查看详情|阅读全文|展开全文|更多)$")
+
+
+def _clean_snippet(text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        return ""
+    text = _SITE_TAIL.sub("", text)
+    text = _BUTTON_TAIL.sub("", text).strip()
+    return text
 
 
 @register
@@ -60,6 +75,7 @@ class So360Provider(Provider):
                 or text_of(first(li, ".res-comm-con"))
                 or _fallback_snippet(li, title)
             )
+            snippet = _clean_snippet(snippet)
 
             out.append(
                 SearchResult(

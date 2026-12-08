@@ -24,6 +24,8 @@ from .providers import (
     REGISTRY,
 )
 from .resolve import resolve_many
+from .rerank import rerank as rerank_results
+from .rewriters import keyword_variants
 from .types import (
     AllSourcesFailedError,
     SearchError,
@@ -85,10 +87,14 @@ def search(
     recency: str = "any",
     lang: str = "zh-CN",
     no_cache: bool = False,
+    expand: bool = False,
+    rerank: bool | None = None,
     config: Config | None = None,
 ) -> SearchResponse:
     """多源聚合搜索。
 
+    :param expand: 是否用 keyword_variants 派生额外查询（多 query 并行检索）
+    :param rerank: 是否用查询词覆盖率二次排序；None 表示用配置里的默认值
     :raises AllSourcesFailedError: 所有源都失败
     :raises SearchError: 参数或配置问题（含未知源名）
     """
@@ -99,9 +105,14 @@ def search(
     cfg = config or load_config()
     n = max_results if max_results is not None else cfg.max_results
     n = max(1, min(int(n), 50))
+    use_rerank = cfg.rerank_default if rerank is None else rerank
 
     requested = list(sources) if sources else list(cfg.sources)
     order = list(dict.fromkeys(requested))
+
+    queries = [query]
+    if expand:
+        queries.extend(keyword_variants(query))
 
     # 熔断状态跨进程持久化：CLI 每次都是新进程，只在内存里等于没有熔断
     breaker = BreakerStore(cfg.cache_path if cfg.cache_enabled else None)
@@ -112,9 +123,11 @@ def search(
             cfg=cfg,
             n=n,
             order=order,
+            queries=queries,
             recency=recency,
             lang=lang,
             no_cache=no_cache,
+            use_rerank=use_rerank,
         )
     finally:
         breaker.save(export_state())
@@ -127,11 +140,16 @@ def _run_search(
     cfg: Config,
     n: int,
     order: list[str],
+    queries: list[str],
     recency: str,
     lang: str,
     no_cache: bool,
+    use_rerank: bool,
 ) -> SearchResponse:
     providers, skipped = _resolve(order, cfg)
+
+    # 候选池比最终结果大一倍：RRF 只在名次上做融合，池子太小会把好结果截掉
+    candidate_n = max(n, min(50, n * 2))
 
     t0 = time.monotonic()
     cache = Cache(
@@ -150,14 +168,14 @@ def _run_search(
 
     def run(provider, query_text: str) -> tuple[str, list[SearchResult] | None, str | None, bool]:
         name = provider.name
-        key = _query_key(query_text, name, n, recency, lang)
+        key = _query_key(query_text, name, candidate_n, recency, lang)
         cached = cache.get_json(key)
         if cached is not None:
             return name, [_result_from_dict(d) for d in cached], None, True
         try:
             got = provider.search(
                 query_text,
-                max_results=n,
+                max_results=candidate_n,
                 recency=recency,
                 lang=lang,
                 timeout=cfg.timeout,
@@ -167,7 +185,7 @@ def _run_search(
         except Exception as exc:  # noqa: BLE001 - 单源异常不中断整体
             return name, None, f"{type(exc).__name__}: {exc}", False
 
-    tasks = [(provider, query) for provider in providers][:MAX_TASKS]
+    tasks = [(provider, text) for text in queries for provider in providers][:MAX_TASKS]
 
     if tasks:
         with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(tasks))) as pool:
@@ -258,19 +276,30 @@ def _run_search(
     if len(used) > 1 and 0 < ratio < 1:
         max_per_source = max(1, math.ceil(n * ratio))
 
+    # 需要重排时先融合一个更大的池子，重排后再截断
+    fuse_limit = n if not use_rerank else max(n, min(candidate_n, 30))
+
     fused = fuse(
         raw_results,
         cfg.weights,
         k=cfg.rrf_k,
-        max_results=n,
+        max_results=fuse_limit,
         max_per_source=max_per_source,
     )
+
+    if use_rerank and fused:
+        fused = rerank_results(fused, query)[:n]
+        for index, result in enumerate(fused, 1):
+            result.id = index
 
     elapsed_ms = round((time.monotonic() - t0) * 1000)
     meta = {
         "query": query,
+        "queries": queries,
         "results_count": len(fused),
         "raw_count": len(raw_results),
+        "candidate_n": candidate_n,
+        "rerank": use_rerank,
         "sources_used": used,
         "sources_failed": [e.to_dict() for e in errors],
         "empty_sources": empty,

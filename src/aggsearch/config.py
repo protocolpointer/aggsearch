@@ -27,6 +27,8 @@ class Config:
     max_results: int = 10
     rrf_k: int = 60
     max_per_source_ratio: float = 0.7
+    # 默认开启重排：实测对"中文疑问式查询"能明显纠正泛化结果
+    rerank_default: bool = True
     max_chars: int = 8000
     max_page_bytes: int = 5_000_000
     cache_path: Path = field(default_factory=default_cache_dir)
@@ -91,6 +93,8 @@ def _apply(cfg: Config, data: dict) -> None:
         cfg.rrf_k = int(search["rrf_k"])
     if "max_per_source_ratio" in search:
         cfg.max_per_source_ratio = float(search["max_per_source_ratio"])
+    if "rerank" in search:
+        cfg.rerank_default = bool(search["rerank"])
     if "per_host_rps" in search:
         cfg.per_host_rps = float(search["per_host_rps"])
 

@@ -124,16 +124,20 @@ def fuse(
         rep._ranks = dict(bucket["ranks"])  # type: ignore[attr-defined]
         merged.append(rep)
 
-    # --- 第二轮：同域名 + 标题相似归并 ---
+    # --- 第二轮：同域名标题相似 + 跨站转载归并 ---
     final: list[SearchResult] = []
     for cand in merged:
         host = host_of(cand.url)
         tkey = title_key(cand.title)
         hit = None
         for existing in final:
-            if host_of(existing.url) != host:
-                continue
-            if _similar(title_key(existing.title), tkey):
+            existing_key = title_key(existing.title)
+            same_host = host_of(existing.url) == host
+            if same_host and _similar(existing_key, tkey):
+                hit = existing
+                break
+            # 不同域名但标题完全一致且足够长 → 典型的跨站转载
+            if not same_host and len(tkey) >= 8 and existing_key == tkey:
                 hit = existing
                 break
         if hit is None:
