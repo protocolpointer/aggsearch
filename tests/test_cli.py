@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from aggsearch import cli
 from aggsearch.types import AllSourcesFailedError, SearchResponse, SearchResult, SourceError
 

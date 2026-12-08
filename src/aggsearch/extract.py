@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import re
-
-import lxml.html
-import trafilatura
+from urllib.parse import urlsplit
 
 import httpx
+import lxml.html
+import trafilatura
 
 from .cache import Cache
 from .config import Config, load_config
 from .http import fetch, get_client
 from .normalize import canonical_url, check_fetchable
 from .types import FetchError, Page
-from urllib.parse import urlsplit
 
 _WS = re.compile(r"[ \t\u3000]+")
 _BLANK_LINES = re.compile(r"\n{3,}")

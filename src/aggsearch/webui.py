@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import threading
@@ -33,7 +34,7 @@ class Handler(BaseHTTPRequestHandler):
     # --- 基础设施 ---
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
-        sys.stderr.write("[webui] %s - %s\n" % (self.address_string(), fmt % args))
+        sys.stderr.write(f"[webui] {self.address_string()} - {fmt % args}\n")
 
     def handle_one_request(self) -> None:
         """浏览器提前断开连接时不要打异常栈（keep-alive 下很常见）。"""
@@ -49,10 +50,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        try:
+        with contextlib.suppress(BrokenPipeError):
             self.wfile.write(payload)
-        except BrokenPipeError:  # 浏览器提前断开
-            pass
 
     def _json(self, status: int, obj: dict) -> None:
         self._send(status, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")

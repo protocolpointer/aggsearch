@@ -13,6 +13,7 @@ from .config import Config, load_config
 from .filters import clean_results
 from .fusion import fuse
 from .providers import (
+    REGISTRY,
     available_names,
     export_state,
     health,
@@ -24,10 +25,9 @@ from .providers import (
     negative_skip,
     record_failure,
     record_success,
-    REGISTRY,
 )
-from .resolve import resolve_many
 from .rerank import rerank as rerank_results
+from .resolve import resolve_many
 from .rewriters import keyword_variants
 from .types import (
     AllSourcesFailedError,

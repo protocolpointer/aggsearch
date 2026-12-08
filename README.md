@@ -5,7 +5,7 @@
 聚合 **Bing / 搜狗 / 360** 等免费搜索源，去重融合后输出结构化结果；无 API key、无付费依赖。
 服务器上部署 SearXNG 后，一个环境变量即可把聚合交给它。
 
-> 状态：v0.2，检索层 MVP + 验收补齐完成。PRD 见 [docs/PRD.md](docs/PRD.md)，服务器部署见 [deploy/README.md](deploy/README.md)。
+> 状态：v0.2（检索层 + 质量优化 + 工程化）。PRD 见 [docs/PRD.md](docs/PRD.md)，服务器部署见 [deploy/README.md](deploy/README.md)。
 
 ## 为什么自己聚合
 
@@ -29,6 +29,8 @@ py -3.12 -m venv .venv
 ```bash
 python -m aggsearch search "RAG 检索增强生成 原理" -n 8
 python -m aggsearch search "AI 新闻" --recency day
+python -m aggsearch search "python asyncio 怎么用" --expand      # 派生关键词变体并行检索
+python -m aggsearch search "docker compose healthcheck" --no-rerank  # 关闭覆盖率重排
 python -m aggsearch search "python asyncio" -n 3 --format-for-llm   # 带引用编号的模型输入
 python -m aggsearch read "https://docs.python.org/3/library/asyncio.html" --max-chars 4000
 python -m aggsearch sources
@@ -40,22 +42,17 @@ python -m aggsearch sources
 python -m aggsearch.webui --port 8765
 ```
 
-浏览器打开 <http://127.0.0.1:8765/>，可以：
+浏览器打开 <http://127.0.0.1:8765/>：可勾选源、设置时效与条数、开启多查询/重排，
+点「读正文」在右侧看提取效果，顶部显示耗时、缓存命中、失败源与 0 条源。
 
-- 勾选参与聚合的源、设置时效和返回条数；
-- 查看每条结果的来源、RRF 分数、摘要；
-- 点「读正文」在右侧直接看抓取与提取效果；
-- 顶部显示耗时、缓存命中、失败源与返回 0 条的源；
-- 「复制模型输入」拿到 `format_for_llm` 的完整引用块。
-
-只监听 `127.0.0.1`，不对外暴露；`read` 接口同样走 SSRF 校验。
+只监听 `127.0.0.1`，`read` 接口同样走 SSRF 校验，同时最多 3 个搜索。
 
 ### Python API
 
 ```python
 from aggsearch import search, read_url, format_for_llm
 
-resp = search("python asyncio 教程", max_results=8, recency="month")
+resp = search("python asyncio 教程", max_results=8, recency="month", expand=True)
 for r in resp.results:
     print(r.id, r.source, r.title, r.url)
 
@@ -77,37 +74,39 @@ python scripts/check_searxng.py          # 联通性自检
 
 ```
 search(query)
-   ├─ 并发调用各 Provider（Bing / 搜狗 / 360 / SearXNG）
-   ├─ 单源失败 → 记录原因 + 熔断计数，不影响整体
+   ├─ 查询改写：keyword_variants 派生变体（--expand 时）
+   ├─ 并发调用各 Provider × 各查询（Bing / 搜狗 / 360 / SearXNG）
+   ├─ 候选池 = 2 × 目标条数，融合后再截断
+   ├─ 单源失败 → 记录原因 + 熔断 + 60s 负缓存，不影响整体
    ├─ 反爬拦截页识别（小页面 + 特征词）→ 报错而非静默返回空
-   ├─ 解包中转链接（302 / body 内 JS 跳转 / meta refresh）
-   ├─ 过滤杂质（搜索引擎自家聚合页、CSS/JS 残片摘要）
-   ├─ URL 归一化去重 + 同日域标题相似合并
-   ├─ RRF 融合排序 + 单源占比上限（默认 70%）
-   └─ 分配引用编号 [1..N]
+   ├─ 解包中转链接（限速 4rps）→ 过滤杂质（聚合页、CSS 残片）
+   ├─ URL 归一化去重 + 同域标题相似 + 跨站同标题转载合并
+   ├─ RRF 融合 + 单源占比上限（70%）
+   ├─ 覆盖率重排（默认开启）
+   └─ 分配引用编号 [1..N]，总时限 12s
 
 read_url(url)
-   ├─ SSRF 校验（拒绝内网/保留地址、非 http(s)）
-   ├─ 抓取（限速、5MB 上限、编码自动识别、cookie 挑战重试）
+   ├─ SSRF 校验（入口 + 每一跳重定向）
+   ├─ 抓取（限速、5MB 上限、编码识别、cookie 挑战重试、连接错误重试一次）
    ├─ trafilatura 提取正文 → Markdown，失败降级 lxml
    └─ JS 渲染页显式报错（不尝试逆向）
 ```
 
 ## 验收结果
 
-对应 PRD 第 10 节，2026-12-02 实测：
+对应 PRD 第 10 节，2026-12-08 复测：
 
 | 编号 | 标准 | 实测结果 | 结论 |
 |---|---|---|---|
 | A1 | 三源 fixture 解析 ≥5 条 | Bing 10 / 搜狗 7 / 360 7 | ✅ |
-| A2 | 并发搜索 P95 < 4000ms | 20 次实测 **P95 = 1205ms**，P50 = 985ms | ✅ |
-| A3 | 关掉部分源仍正常返回 | 搜狗、360 先后被封时，仅 Bing 仍返回 7~8 条，失败原因完整上报 | ✅ |
-| A4 | 全源失败返回结构化错误 | 集成测试覆盖，错误含每个源的具体原因，10s 内返回 | ✅ |
-| A5 | 缓存命中 < 50ms | 自动化测试断言，实测个位数毫秒 | ✅ |
-| A6 | 20 个页面抓取成功率 ≥ 80% | **75%（15/20）**；排除必须执行 JS 的页面后为 **88%（15/17）** | ⚠️ 见下 |
-| A7 | SSRF 拒绝内网/元数据地址 | `127.0.0.1`、`169.254.169.254` 均被拒，退出码 4 | ✅ |
-| A8 | `--json` 可被 `json.loads` 解析 | 自动化测试覆盖 search / read 两个命令 | ✅ |
-| A9 | 断网环境下单测全绿 | **85 个用例**，约 5s | ✅ |
+| A2 | 并发搜索 P95 < 4000ms | 20 次实测 **P95 = 1348ms**，P50 = 951ms | ✅ |
+| A3 | 关掉部分源仍正常返回 | 源被封时仅剩 Bing 也返回 7~8 条，失败原因完整上报 | ✅ |
+| A4 | 全源失败返回结构化错误 | 集成测试覆盖，含每源原因，受总时限约束 | ✅ |
+| A5 | 缓存命中 < 50ms | 自动化断言，实测个位数毫秒 | ✅ |
+| A6 | 20 页抓取成功率 ≥ 80% | **75%（15/20）**；排除必须执行 JS 的页面后 **88%（15/17）** | ⚠️ 见下 |
+| A7 | SSRF 拒绝内网/元数据地址 | 入口与重定向逐跳校验，均有测试 | ✅ |
+| A8 | `--json` 可被 `json.loads` 解析 | search / read 两个命令都有测试 | ✅ |
+| A9 | 断网环境下单测全绿 | **109 个用例**，覆盖率 **79%** | ✅ |
 
 ### A6 未达标的明细
 
@@ -118,50 +117,84 @@ read_url(url)
 | 需要执行 JS | 3 | 今日头条 ×2、腾讯云开发者社区：正文不在 HTML 里 |
 | HTTP 403 | 1 | 知乎专栏，反爬直接拒绝 |
 | 抓取超时 | 1 | php.cn，反复请求后限流 |
-| 提取失败 | 0 | — |
 
-**结论：失败全部来自站点反爬（JS 渲染 / 403 / 限流），没有一个是解析器缺陷。** 沙箱内对可抓取的静态页面成功率 100%（15/15）；把必须执行 JS 的页面计入分母后为 75%。
+对能拿到 HTML 的页面是 **15/15 = 100%**，把必须执行 JS 的页面计入分母才是 75%。
+两个方向待定：引入 Playwright（~300MB，与轻依赖定位冲突），或把"必须执行 JS"单列为不支持能力。
 
-两个可选的处理方向：
+## v0.2 做了哪些优化
 
-1. **维持 80% 门槛**：需要引入 Playwright 渲染，代价是 ~300MB 浏览器内核 + 明显变慢，且与"零成本、轻依赖"的定位冲突；
-2. **调整度量口径**：把"必须执行 JS"单列为不支持能力（不计入失败），门槛适用于可抓取页面——当前 88% 达标。
+按 P0→P3 顺序，每档都有回归测试：
+
+**P0 安全与正确性**
+
+- **SSRF 重定向绕过**（真实漏洞）：入口校验后 302 跳到 `169.254.169.254` 可拿到云元数据。
+  改为手动跟随重定向、逐跳校验。
+- 未知源名从 `KeyError` 崩溃改为 `SearchError`，CLI 退出码 2。
+- 熔断状态落盘 SQLite，CLI 跨进程也生效（之前只在常驻进程里有效）。
+- 中转解包接入限速器（4 rps），不再无节流并发打同一站点。
+
+**P1 检索质量**
+
+- 候选池从 n 扩到 2n，RRF 不再只看每源前 10 名。
+- 多查询：`keyword_variants` 派生关键词变体并并行检索（`--expand`）。
+- 覆盖率重排：实测把"docker compose healthcheck 怎么写"的泛化 Docker 教程，
+  纠正为 healthcheck 专项结果；现默认开启，可 `--no-rerank` 关闭。
+- 跨站同标题转载合并（CSDN 这类转载不再占两个坑位）。
+- 360 摘要去掉站点名与"反馈"等按钮文字。
+
+**P2 健壮性**
+
+- 失败负缓存：源挂掉后 60s 内直接跳过，不再每次都等满超时。
+- 总时限 12s：到点收敛，不无限等待。
+- 连接类错误重试一次并退避；读超时不重试以免延迟翻倍。
+- 测试台限制并发 3，超出返回 429。
+
+**P3 工程化**
+
+- ruff + mypy 接入 CI，当前零告警。
+- 覆盖率 79%，CI 设 75% 下限。
+- `py.typed`、MIT LICENSE、版本号 0.2.0。
 
 ## 已实现
 
 | 能力 | 说明 |
 |---|---|
-| 多源并发 | 三源并跑，P95 约 1.2s；单源超时不阻塞 |
-| 融合排序 | RRF（k=60）+ 单源占比上限，避免退化成单源 |
-| 去重 | 归一化 URL（去追踪参数/排序 query）+ 同域标题相似合并 |
-| 中转解包 | 302、body 内 JS 跳转、meta refresh |
+| 多源并发 | 三源并跑，P95 约 1.3s；单源超时不阻塞 |
+| 融合排序 | RRF（k=60）+ 单源占比上限 + 覆盖率重排 |
+| 去重 | 归一化 URL + 同域标题相似 + 跨域同标题转载 |
+| 中转解包 | 302、body 内 JS 跳转、meta refresh，带限速 |
 | 反爬识别 | 小页面 + 特征词判定拦截页，报错而非静默返回空 |
-| 空结果告警 | 源返回 200 但解析 0 条时，`empty_sources` 显式上报 |
-| 熔断 | 连续失败 3 次冷却 5 分钟 |
-| 正文提取 | trafilatura + lxml 兜底，GBK 站点正常，cookie 挑战自动重试 |
+| 失败处理 | 熔断（持久化）+ 60s 负缓存 + 总时限 + 连接重试 |
+| 正文提取 | trafilatura + lxml 兜底，GBK 兼容，cookie 挑战自动重试 |
 | 两级缓存 | 查询 1 小时 / 页面 7 天，SQLite |
-| SSRF 防护 | DNS 解析后校验所有地址，拒绝私有段 |
+| SSRF 防护 | 入口 + 每一跳重定向都校验，拒绝私有段与元数据地址 |
 | 部署产物 | docker-compose + SearXNG 配置 + 部署文档（静态校验，未实机验证） |
 | 本地测试台 | `python -m aggsearch.webui`，网页里试搜索与正文提取 |
-| 离线测试 | 85 个用例，解析器用真实 SERP 快照作 fixture |
+| 离线测试 | 109 个用例，覆盖率 79%，CI 跑 py3.11/3.12 + ruff + mypy |
 
 ## 已知限制
 
-- **免费源会被 IP 限流**：本机连续测试后期，搜狗（antispider）和 360（验证码）先后被封，只剩 Bing 可用。换出口 IP 或改用 SearXNG 聚合可缓解。
+- **免费源会被 IP 限流**：连续测试时搜狗（antispider）和 360（验证码）先后被封。
+  换出口 IP 或改用 SearXNG 聚合可缓解。
 - **不支持 JS 渲染的页面**：今日头条、腾讯云开发者社区这类 SPA 直接报错，不做逆向。
 - **知乎等站点返回 403**：反爬策略严格，无 cookie 时抓不到。
-- **360 无时效参数**：`--recency` 目前只对 Bing 和搜狗生效。
+- **360 无时效参数**：`--recency` 只对 Bing 和搜狗生效。
 - **Bing 部分结果为 `/ck/a` 中转**：这类多为广告位，直接跳过而非解包。
-- **部署产物未实机验证**：本机无 Docker，`deploy/` 下文件只做了 YAML 结构与字段校验。
+- **部署产物未实机验证**：本机无 Docker，`deploy/` 只做了 YAML 结构与字段校验。
+- **重排是启发式的**：基于查询词 2-gram 覆盖率，语义相关但用词不同的结果可能被压低，
+  评测集更大时应重新校准权重。
 
 ## 测试与 CI
 
 ```bash
-.venv\Scripts\python -m pytest          # 85 个离线用例
-python scripts/acceptance.py            # 网络验收（A2 / A6），不进 CI
+python -m pytest --cov=aggsearch          # 109 个离线用例 + 覆盖率
+ruff check src tests scripts              # 风格
+mypy                                      # 类型
+python scripts/acceptance.py              # 网络验收（A2 / A6），不进 CI
 ```
 
-GitHub Actions 在每次 push 时跑 py3.11 / py3.12 两套离线测试，见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
+GitHub Actions 在每次 push 时对 py3.11 / py3.12 跑 lint + 类型 + 测试，见
+[.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
 ## 配置
 

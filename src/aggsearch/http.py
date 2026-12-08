@@ -120,9 +120,9 @@ def decode_body(raw: bytes, content_type: str | None) -> str:
             encoding = m.group(1).strip().lower()
 
     if not encoding:
-        m = re.search(rb"<meta[^>]+charset=[\"']?([\w\-]+)", raw[:4096], re.I)
-        if m:
-            encoding = m.group(1).decode("ascii", "ignore").lower()
+        meta_match = re.search(rb"<meta[^>]+charset=[\"']?([\w\-]+)", raw[:4096], re.I)
+        if meta_match:
+            encoding = meta_match.group(1).decode("ascii", "ignore").lower()
 
     if encoding:
         if encoding in ("gb2312", "gbk"):

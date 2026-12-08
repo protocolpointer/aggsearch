@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+# 导入具体实现以触发注册
+from . import bing, searxng, so360, sogou  # noqa: E402,F401
 from .base import (  # noqa: F401
     REGISTRY,
     Provider,
@@ -19,9 +21,6 @@ from .base import (  # noqa: F401
     register,
     reset_health,
 )
-
-# 导入具体实现以触发注册
-from . import bing, searxng, so360, sogou  # noqa: E402,F401
 
 __all__ = [
     "REGISTRY",

@@ -71,10 +71,11 @@ def test_script_only_page_is_detected_as_js():
 
 def test_fetch_html_wraps_timeout_as_fetch_error(tmp_path):
     import httpx
+    import pytest
+
     from aggsearch import extract
     from aggsearch.config import Config
     from aggsearch.types import FetchError
-    import pytest
 
     def boom(*args, **kwargs):
         raise httpx.ReadTimeout("timed out")

@@ -10,7 +10,7 @@ import lxml.html
 
 from ..types import ProviderBlocked, SearchResult
 
-REGISTRY: dict[str, type["Provider"]] = {}
+REGISTRY: dict[str, type[Provider]] = {}
 _STATE: dict[str, dict[str, float]] = {}
 # 失败负缓存：源刚失败过就先别再打它，避免每次都等满超时
 _NEG: dict[str, tuple[float, str]] = {}
@@ -209,6 +209,6 @@ def absolutize(base: str, url: str) -> str:
     url = url.strip()
     if url.startswith("//"):
         return "https:" + url
-    if url.startswith("http://") or url.startswith("https://"):
+    if url.startswith(("http://", "https://")):
         return url
     return urljoin(base, url)

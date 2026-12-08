@@ -37,10 +37,7 @@ def _is_aggregator_page(result: SearchResult) -> bool:
     host = _host(result.url)
     if not host:
         return True
-    for domain in _AGGREGATOR_HOSTS:
-        if host == domain or host.endswith("." + domain):
-            return True
-    return False
+    return any(host == domain or host.endswith("." + domain) for domain in _AGGREGATOR_HOSTS)
 
 
 def _snippet_is_markup(snippet: str) -> bool:

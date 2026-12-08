@@ -44,9 +44,9 @@ def is_wrapped(url: str) -> bool:
     if host.startswith("www."):
         host = host[4:]
     for domain, prefix in _WRAPPED_RULES:
-        if host == domain or host.endswith("." + domain):
-            if path.startswith(prefix) or prefix in path:
-                return True
+        matched_host = host == domain or host.endswith("." + domain)
+        if matched_host and (path.startswith(prefix) or prefix in path):
+            return True
     return False
 
 
@@ -58,7 +58,7 @@ def extract_redirect_html(html: str) -> str | None:
         match = pattern.search(html)
         if match:
             target = match.group(1).strip()
-            if target.startswith("http://") or target.startswith("https://"):
+            if target.startswith(("http://", "https://")):
                 return target
     return None
 
