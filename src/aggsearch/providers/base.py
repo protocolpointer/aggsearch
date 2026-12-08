@@ -133,6 +133,23 @@ def reset_health() -> None:
     _STATE.clear()
 
 
+def export_state() -> dict[str, dict[str, float]]:
+    """导出熔断状态，供跨进程持久化。"""
+    return {name: dict(state) for name, state in _STATE.items()}
+
+
+def import_state(state: dict[str, dict[str, float]] | None) -> None:
+    """合并外部状态，取更严格的一份（失败次数与冷却时间都取大）。"""
+    for name, data in (state or {}).items():
+        current = _STATE.setdefault(name, {"fails": 0.0, "open_until": 0.0})
+        current["fails"] = max(
+            float(current.get("fails", 0.0)), float(data.get("fails", 0.0))
+        )
+        current["open_until"] = max(
+            float(current.get("open_until", 0.0)), float(data.get("open_until", 0.0))
+        )
+
+
 # --- HTML 工具 ---
 
 def text_of(el) -> str:

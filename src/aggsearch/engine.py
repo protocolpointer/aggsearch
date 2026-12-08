@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from .breaker import BreakerStore
 from .cache import Cache
 from .config import Config, load_config
 from .filters import clean_results
 from .fusion import fuse
-from .providers import available_names, is_open, make, record_failure, record_success
+from .providers import (
+    available_names,
+    export_state,
+    health,
+    import_state,
+    is_open,
+    make,
+    record_failure,
+    record_success,
+    REGISTRY,
+)
 from .resolve import resolve_many
 from .types import (
     AllSourcesFailedError,
@@ -23,6 +33,7 @@ from .types import (
 )
 
 MAX_WORKERS = 6
+MAX_TASKS = 12
 
 
 def _result_from_dict(d: dict) -> SearchResult:
@@ -47,7 +58,12 @@ def _resolve(names: list[str], cfg: Config) -> tuple[list, list[SourceError]]:
     providers = []
     skipped: list[SourceError] = []
     for name in names:
-        provider = make(name)
+        try:
+            provider = make(name)
+        except KeyError as exc:
+            # 未知源名是调用方参数错误，转成 SearchError 让 CLI/页面给出友好提示
+            raise SearchError(str(exc)) from exc
+
         configure = getattr(provider, "configure", None)
         if callable(configure):
             configure(cfg)
@@ -74,7 +90,7 @@ def search(
     """多源聚合搜索。
 
     :raises AllSourcesFailedError: 所有源都失败
-    :raises SearchError: 参数或配置问题
+    :raises SearchError: 参数或配置问题（含未知源名）
     """
     query = (query or "").strip()
     if not query:
@@ -85,11 +101,36 @@ def search(
     n = max(1, min(int(n), 50))
 
     requested = list(sources) if sources else list(cfg.sources)
-    order: list[str] = []
-    for name in requested:
-        if name not in order:
-            order.append(name)
+    order = list(dict.fromkeys(requested))
 
+    # 熔断状态跨进程持久化：CLI 每次都是新进程，只在内存里等于没有熔断
+    breaker = BreakerStore(cfg.cache_path if cfg.cache_enabled else None)
+    try:
+        import_state(breaker.load())
+        return _run_search(
+            query,
+            cfg=cfg,
+            n=n,
+            order=order,
+            recency=recency,
+            lang=lang,
+            no_cache=no_cache,
+        )
+    finally:
+        breaker.save(export_state())
+        breaker.close()
+
+
+def _run_search(
+    query: str,
+    *,
+    cfg: Config,
+    n: int,
+    order: list[str],
+    recency: str,
+    lang: str,
+    no_cache: bool,
+) -> SearchResponse:
     providers, skipped = _resolve(order, cfg)
 
     t0 = time.monotonic()
@@ -102,20 +143,20 @@ def search(
 
     raw_results: list[SearchResult] = []
     errors: list[SourceError] = list(skipped)
-    used: list[str] = []
-    empty: list[str] = []
     cache_hits = 0
-    debug_info: dict[str, dict] = {}
 
-    def run(provider) -> tuple[str, list[SearchResult] | None, str | None, bool]:
+    # 每个源聚合多个查询任务的执行结果
+    outcomes: dict[str, dict] = {}
+
+    def run(provider, query_text: str) -> tuple[str, list[SearchResult] | None, str | None, bool]:
         name = provider.name
-        key = _query_key(query, name, n, recency, lang)
+        key = _query_key(query_text, name, n, recency, lang)
         cached = cache.get_json(key)
         if cached is not None:
             return name, [_result_from_dict(d) for d in cached], None, True
         try:
             got = provider.search(
-                query,
+                query_text,
                 max_results=n,
                 recency=recency,
                 lang=lang,
@@ -126,13 +167,15 @@ def search(
         except Exception as exc:  # noqa: BLE001 - 单源异常不中断整体
             return name, None, f"{type(exc).__name__}: {exc}", False
 
-    if providers:
-        submitted: dict[str, float] = {}
-        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(providers))) as pool:
+    tasks = [(provider, query) for provider in providers][:MAX_TASKS]
+
+    if tasks:
+        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(tasks))) as pool:
+            submitted: dict[str, float] = {}
             futures: dict = {}
-            for provider in providers:
+            for provider, query_text in tasks:
                 submitted[provider.name] = time.monotonic()
-                futures[pool.submit(run, provider)] = provider.name
+                futures[pool.submit(run, provider, query_text)] = provider.name
 
             for future in as_completed(futures):
                 name = futures[future]
@@ -141,30 +184,59 @@ def search(
                 except Exception as exc:  # noqa: BLE001
                     src, results, error, hit = name, None, f"{type(exc).__name__}: {exc}", False
 
-                elapsed = round((time.monotonic() - submitted.get(src, time.monotonic())) * 1000)
+                elapsed = round(
+                    (time.monotonic() - submitted.get(src, time.monotonic())) * 1000
+                )
+                info = outcomes.setdefault(
+                    src,
+                    {
+                        "ok": False,
+                        "error": None,
+                        "count": 0,
+                        "cached": False,
+                        "ms": 0,
+                    },
+                )
+                info["ms"] = max(info["ms"], elapsed)
+
                 if error is not None:
-                    record_failure(src)
-                    errors.append(SourceError(src, error))
-                    debug_info[src] = {"ok": False, "error": error, "ms": elapsed}
+                    info["error"] = info["error"] or error
                     continue
 
-                record_success(src)
-                used.append(src)
-                cache_hits += 1 if hit else 0
+                info["ok"] = True
+                info["cached"] = info["cached"] or hit
                 got = results or []
+                info["count"] += len(got)
                 raw_results.extend(got)
-                if not got:
-                    # 源返回 200 但解析不到结果，多半是被限流或改版，需要暴露出来而不是静默
-                    empty.append(src)
-                debug_info[src] = {
-                    "ok": True,
-                    "count": len(got),
-                    "empty": not got,
-                    "cached": hit,
-                    "ms": elapsed,
-                }
 
     cache.close()
+
+    used: list[str] = []
+    empty: list[str] = []
+    debug_info: dict[str, dict] = {}
+    for name, info in outcomes.items():
+        if info["ok"]:
+            record_success(name)
+            used.append(name)
+            if info["cached"]:
+                cache_hits += 1
+            if info["count"] == 0:
+                # 源返回 200 但解析不到结果，多半是被限流或改版
+                empty.append(name)
+            debug_info[name] = {
+                "ok": True,
+                "count": info["count"],
+                "empty": info["count"] == 0,
+                "cached": info["cached"],
+                "ms": info["ms"],
+            }
+        else:
+            record_failure(name)
+            errors.append(SourceError(name, info["error"] or "未知错误"))
+            debug_info[name] = {"ok": False, "error": info["error"], "ms": info["ms"]}
+
+    position = {name: index for index, name in enumerate(order)}
+    used.sort(key=lambda name: position.get(name, len(order)))
 
     # 解包中转链接，再做杂质过滤（顺序不能反：解包后才能判断真实域名）
     if raw_results:
@@ -177,14 +249,13 @@ def search(
                     result.sources.append(result.source)
         raw_results = clean_results(raw_results)
 
-    succeeded = [s for s in used]
-    if not raw_results and not succeeded:
+    if not raw_results and not used:
         raise AllSourcesFailedError(query, errors or [SourceError("all", "无可用搜索源")])
 
     # 多源可用时限制单源占比，避免聚合退化成单源
     max_per_source = None
     ratio = cfg.max_per_source_ratio
-    if len(succeeded) > 1 and 0 < ratio < 1:
+    if len(used) > 1 and 0 < ratio < 1:
         max_per_source = max(1, math.ceil(n * ratio))
 
     fused = fuse(
@@ -204,7 +275,7 @@ def search(
         "sources_failed": [e.to_dict() for e in errors],
         "empty_sources": empty,
         "cache_hits": cache_hits,
-        "cached": bool(providers) and cache_hits == len(providers),
+        "cached": bool(tasks) and cache_hits == len(outcomes),
         "elapsed_ms": elapsed_ms,
         "recency": recency,
         "debug": debug_info,
@@ -213,16 +284,15 @@ def search(
 
 
 def sources_health() -> list[dict]:
-    from .providers import health
-
     states = health()
+    available = set(available_names())
     out = []
-    for name in sorted(__import__("aggsearch.providers", fromlist=["REGISTRY"]).REGISTRY):
+    for name in sorted(REGISTRY):
         state = states.get(name, {})
         out.append(
             {
                 "name": name,
-                "available": name in available_names(),
+                "available": name in available,
                 "open": state.get("open", False),
                 "retry_in": state.get("retry_in", 0.0),
             }

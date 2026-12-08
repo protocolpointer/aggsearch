@@ -12,13 +12,17 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
-from .http import get_client
+from .http import RateLimiter, get_client
 
 _WRAPPED_RULES = (
     ("sogou.com", "/link"),
     ("so.com", "/link"),
     ("bing.com", "/ck/"),
 )
+
+# 解包走独立的、更宽松但仍有上限的限速器：
+# 这些是"点击跳转"类端点，每次搜索可能有 5~10 个，但也不能无限并发。
+_redirect_limiter = RateLimiter(rate=4.0, capacity=4.0)
 
 _MAX_REDIRECT_BODY = 200_000
 
@@ -61,6 +65,7 @@ def extract_redirect_html(html: str) -> str | None:
 
 def resolve_one(url: str, *, timeout: float = 3.0) -> str:
     """解析一个中转链接；无法解析时原样返回。"""
+    _redirect_limiter.acquire(url, timeout=timeout)
     try:
         client = get_client()
         with client.stream("GET", url, follow_redirects=False, timeout=timeout) as resp:
